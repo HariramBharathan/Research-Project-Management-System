@@ -33,6 +33,36 @@ const ensureAdminUser = async () => {
   console.log("Default admin user created:", email);
 };
 
+const getMongoUriHint = (uri) => {
+  if (!uri) {
+    return "MONGO_URI is missing. Set it in server/.env or your deployment environment.";
+  }
+
+  const connectionTarget = uri.replace(/^mongodb(\+srv)?:\/\//, "").split("/")[0];
+  const atCount = (connectionTarget.match(/@/g) || []).length;
+
+  if (atCount > 1) {
+    return "MONGO_URI appears to contain an unescaped '@' in the username or password. URL-encode special characters, for example '@' as '%40'.";
+  }
+
+  return null;
+};
+
+const getDbStatus = () => {
+  const states = {
+    0: "disconnected",
+    1: "connected",
+    2: "connecting",
+    3: "disconnecting",
+  };
+
+  const readyState = mongoose.connection.readyState;
+  return {
+    ok: readyState === 1,
+    state: states[readyState] || "unknown",
+  };
+};
+
 /* Middleware */
 app.use(
   cors({
@@ -51,7 +81,8 @@ app.use("/uploads", express.static(uploadsDir));
 
 /* Routes */
 app.get("/api/health", (req, res) => {
-  res.json({ ok: true });
+  const dbStatus = getDbStatus();
+  res.status(dbStatus.ok ? 200 : 503).json(dbStatus);
 });
 app.use("/api/auth", require("./routes/authRoutes"));
 app.use("/api/student", require("./routes/projectRoutes"));
@@ -68,17 +99,27 @@ if (fs.existsSync(clientBuildDir)) {
   });
 }
 
-/* DB */
-mongoose
-  .connect(process.env.MONGO_URI)
-  .then(async () => {
+const PORT = process.env.PORT || 4000;
+
+const startServer = async () => {
+  try {
+    await mongoose.connect(process.env.MONGO_URI);
     console.log("MongoDB Connected");
     await ensureAdminUser();
-  })
-  .catch((err) => console.error(err));
 
-/* Server */
-const PORT = process.env.PORT || 4000;
-app.listen(PORT, () =>
-  console.log(`Server running on http://localhost:${PORT}`)
-);
+    app.listen(PORT, () =>
+      console.log(`Server running on http://localhost:${PORT}`)
+    );
+  } catch (err) {
+    console.error("MongoDB connection error:", err);
+
+    const mongoUriHint = getMongoUriHint(process.env.MONGO_URI);
+    if (mongoUriHint) {
+      console.error(mongoUriHint);
+    }
+
+    process.exit(1);
+  }
+};
+
+startServer();

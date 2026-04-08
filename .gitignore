@@ -1,5 +1,7 @@
 .runlogs/
 client/build/
+client/.env
+client/.env.local
 client/node_modules/
 server/.env
 server/node_modules/

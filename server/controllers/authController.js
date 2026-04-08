@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const User = require("../models/User");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -12,6 +13,17 @@ const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
 const STUDENT_EMAIL_REGEX = /^[a-z0-9]+(?:\.[a-z]{2}\d{2})$/i;
 const FACULTY_EMAIL_REGEX = /^[a-z0-9]+$/i;
+
+const normalizeRoles = (roles) => {
+  if (Array.isArray(roles)) return roles.filter(Boolean);
+  if (!roles) return [];
+  return [roles];
+};
+
+const isDatabaseUnavailableError = (err) =>
+  err?.name === "MongooseServerSelectionError" ||
+  err?.name === "MongoServerSelectionError" ||
+  /buffering timed out/i.test(err?.message || "");
 
 const classifyBitsathyEmail = (rawEmail) => {
   const email = String(rawEmail || "").trim().toLowerCase();
@@ -129,17 +141,18 @@ const notifyEnrollmentRequest = async (requestDoc) => {
 exports.register = async (req, res) => {
   try {
     const { name, email, password, roles, facultyId } = req.body;
+    const normalizedRoles = normalizeRoles(roles);
     const parsedEmail = classifyBitsathyEmail(email);
 
-    if (!name || !email || !password || !roles || roles.length === 0) {
+    if (!name || !email || !password || normalizedRoles.length === 0) {
       return res.status(400).json({ message: "All fields required" });
     }
 
-    if (roles.includes("ADMIN")) {
+    if (normalizedRoles.includes("ADMIN")) {
       return res.status(403).json({ message: "Admin cannot register" });
     }
 
-    if (roles.includes("STUDENT") && !facultyId) {
+    if (normalizedRoles.includes("STUDENT") && !facultyId) {
       return res.status(400).json({ message: "Please select a faculty" });
     }
 
@@ -147,18 +160,34 @@ exports.register = async (req, res) => {
       return res.status(400).json({ message: parsedEmail.message });
     }
 
-    if (roles.includes("STUDENT") && parsedEmail.type !== "STUDENT") {
+    if (normalizedRoles.includes("STUDENT") && parsedEmail.type !== "STUDENT") {
       return res.status(400).json({
         message:
           "Student email should be in this format: name.deptyear@bitsathy.ac.in",
       });
     }
 
-    if (roles.includes("FACULTY") && parsedEmail.type !== "FACULTY") {
+    if (normalizedRoles.includes("FACULTY") && parsedEmail.type !== "FACULTY") {
       return res.status(400).json({
         message:
           "Faculty email should be in this format: name@bitsathy.ac.in",
       });
+    }
+
+    let assignedFaculty;
+    if (normalizedRoles.includes("STUDENT")) {
+      if (!mongoose.Types.ObjectId.isValid(facultyId)) {
+        return res.status(400).json({ message: "Selected faculty is invalid" });
+      }
+
+      assignedFaculty = await User.findOne({
+        _id: facultyId,
+        roles: "FACULTY",
+      }).select("_id");
+
+      if (!assignedFaculty) {
+        return res.status(400).json({ message: "Selected faculty not found" });
+      }
     }
 
     const exists = await User.findOne({ email: parsedEmail.email });
@@ -172,13 +201,28 @@ exports.register = async (req, res) => {
       name,
       email: parsedEmail.email,
       password: hashedPassword,
-      roles,
-      assignedFaculty: roles.includes("STUDENT") ? facultyId : undefined,
+      roles: normalizedRoles,
+      assignedFaculty: assignedFaculty?._id,
     });
 
     res.status(201).json({ message: "Registration successful" });
   } catch (err) {
-    console.error("Login error:", err);
+    console.error("Register error:", err);
+
+    if (err?.code === 11000) {
+      return res.status(400).json({ message: "User already exists" });
+    }
+
+    if (err?.name === "ValidationError" || err?.name === "CastError") {
+      return res.status(400).json({ message: "Invalid registration data" });
+    }
+
+    if (isDatabaseUnavailableError(err)) {
+      return res
+        .status(503)
+        .json({ message: "Database unavailable. Please try again shortly." });
+    }
+
     res.status(500).json({ message: "Server error" });
   }
 };
